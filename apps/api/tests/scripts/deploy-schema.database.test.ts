@@ -56,6 +56,7 @@ describe.skipIf(!target)('release schema deployment against disposable MySQL', (
     expect(await db.constellationPerson.count()).toBe(0);
     expect(await db.$queryRaw`SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name`).toEqual([
       { migration_name: '0_v2_3_5' }, { migration_name: '20261011000000_legacy_enum_expansion' }, { migration_name: '20261012000000_constellation' },
+      { migration_name: '20261228000000_subscription_run_queued_count' },
     ]);
   });
   it.each(['v2.0.0', 'v2.1.0'])('upgrades the %s release schema while preserving every stored enum value and existing records', async version => {
@@ -102,12 +103,22 @@ describe.skipIf(!target)('release schema deployment against disposable MySQL', (
     expect(await db.$queryRaw`SELECT * FROM _prisma_migrations`).toEqual(history);
     await assertExtra();
   });
-  it('adopts an already-current db-push database without losing graph data', async () => {
+  it('adopts a current db-push database without adding the queued count twice', async () => {
+    await cli('db', 'push', '--schema', 'prisma/schema.prisma', '--skip-generate');
+    await deploy();
+    await deploy();
+    expect(await db.subscriptionRun.findMany()).toEqual([]);
+  });
+  it('adds a nullable queue count to existing runs without losing graph data', async () => {
     await oldSchema();
     await cli('db', 'execute', '--file', 'prisma/migrations/20261012000000_constellation/migration.sql', '--schema', 'prisma/schema.prisma');
+    const user = await db.user.create({ data: { username: 'run-owner', displayName: 'Owner', passwordHash: 'hash' } });
+    const subscription = await db.subscription.create({ data: { userId: user.id, name: 'Weekly', type: 'lastfm_weekly_artists', config: {} } });
+    await db.$executeRaw`INSERT INTO subscription_runs (subscription_id, status, results_count) VALUES (${subscription.id}, 'completed', 7)`;
     await db.constellationPerson.create({ data: { personId: 42, displayName: 'Retained graph person' } });
     await extra();
     await deploy();
+    expect(await db.subscriptionRun.findFirstOrThrow()).toMatchObject({ resultsCount: 7, queuedCount: null });
     expect((await db.constellationPerson.findUniqueOrThrow({ where: { personId: 42 } })).displayName).toBe('Retained graph person');
     await assertExtra();
   });
