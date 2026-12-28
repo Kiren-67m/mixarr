@@ -21,6 +21,8 @@ test('native run disclosures preserve direct links and distinguish empty runs', 
   await page.goto('/subscriptions/11?tab=runs&run=71');
   const run = page.locator('details[data-run="71"]');
   await expect(run).toHaveAttribute('open', '');
+  await expect(run.locator('summary')).toContainText('Queued for review: 3');
+  await expect(page.locator('details[data-run="72"] summary')).toContainText('Queued for review: 0');
   await expect(run.getByText('Unknown Common Name', { exact: true }).first()).toBeVisible();
   await page.reload();
   await expect(run).toHaveAttribute('open', '');
@@ -82,11 +84,12 @@ test('mobile subscription inspector keeps run context and restores focus', async
 
 test('an older run outside the initial history remains directly reachable', async ({ catalogPage: page }) => {
   await page.route('**/api/subscriptions/11/runs/69', route => route.fulfill({ json: {
-    run: { id: 69, status: 'completed', resultsCount: 1, addedCount: 0, skippedCount: 0, errorMessage: null, startedAt: '2026-09-01T12:00:00Z', completedAt: '2026-09-01T12:01:00Z' },
+    run: { id: 69, status: 'completed', resultsCount: 1, addedCount: 0, queuedCount: null, skippedCount: 0, errorMessage: null, startedAt: '2026-09-01T12:00:00Z', completedAt: '2026-09-01T12:01:00Z' },
     results: [{ id: 99, itemType: 'artist', name: 'Older source artist', artistName: null, mbid: ARTIST_IDS[0], runId: 69, status: 'pending', skipReason: null, createdAt: '2026-09-01T12:00:00Z' }],
   } }));
   await page.goto('/subscriptions/11?tab=runs&run=69');
   await expect(page.locator('details[data-run="69"]')).toHaveAttribute('open', '');
+  await expect(page.locator('details[data-run="69"] summary')).toContainText('Queued for review: unknown');
   await expect(page.getByRole('link', { name: 'Older source artist', exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Link to run 69' })).toBeVisible();
 });
@@ -181,7 +184,7 @@ test('manual refresh reveals completed acquisition and preserves result context'
 test('manual run refresh reveals completion while keeping the expanded run', async ({ catalogPage: page }) => {
   let completed = false;
   await page.route('**/api/subscriptions/11/runs/71', route => route.fulfill({ json: {
-    run: { id: 71, status: 'completed', resultsCount: 1, addedCount: completed ? 1 : 0, skippedCount: 0, errorMessage: null, startedAt: '2026-10-07T12:00:00Z', completedAt: '2026-10-07T12:01:00Z' },
+    run: { id: 71, status: 'completed', resultsCount: 1, addedCount: completed ? 1 : 0, queuedCount: 0, skippedCount: 0, errorMessage: null, startedAt: '2026-10-07T12:00:00Z', completedAt: '2026-10-07T12:01:00Z' },
     results: [{ id: 201, itemType: 'artist', name: 'Run refresh artist', artistName: null, mbid: ARTIST_IDS[0], status: completed ? 'added' : 'adding', runId: 71, skipReason: null, createdAt: '2026-10-07T12:00:00Z' }],
   } }));
   await page.goto('/subscriptions/11?tab=runs&run=71');

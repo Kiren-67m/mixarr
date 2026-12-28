@@ -47,7 +47,7 @@ export const test = base.extend<CatalogFixtures>({
       createdAt: recordedAt, runId: 71, imageUrl: null,
     }));
     const subscription = { id: 11, name: 'Weekly discoveries', type: 'lastfm_similar', config: { artist: 'Common Name' }, resultHandling: 'queue', resultLimit: 50, isActive: true, schedule: '0 0 * * 0', lastRun: recordedAt };
-    const runs = [71, 72].map(id => ({ id, status: 'completed', resultsCount: id === 71 ? 53 : 0, addedCount: 0, skippedCount: 0, errorMessage: null, startedAt: recordedAt, completedAt: recordedAt }));
+    const runs = [71, 72].map(id => ({ id, status: 'completed', resultsCount: id === 71 ? 53 : 0, addedCount: 0, queuedCount: id === 71 ? 3 : 0, skippedCount: 0, errorMessage: null, startedAt: recordedAt, completedAt: recordedAt }));
     let feedRecordsMarkedAdded = 0;
     const pendingDiscoveryRecords = () => items.filter(item => !['adding', 'failed', 'uncertain'].includes(item.acquisitionState || '')).reduce((count, item) => count + item.id.slice('feed-'.length).split('-').length, 0);
     const unhandled: string[] = [];
