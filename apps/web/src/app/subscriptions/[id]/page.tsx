@@ -150,10 +150,18 @@ function SubscriptionDetail({ subscriptionId }: { subscriptionId: number }) {
       <TabPanel value="runs">
         {runs.isError ? <ResultState kind="error" message="Run history could not be loaded" action={<Button onClick={() => void runs.refetch()}>Retry run history</Button>} /> : !runs.data ? <Skeleton className="h-16" /> : <>
           {!runs.data.length && !runId && <ResultState kind="no-records" message="No runs yet. Run this subscription to find results." />}
-          {(runId && !runs.data.some(run => run.id === runId) ? [...runs.data, runDetails.data?.run || { id: runId, status: 'Run details', startedAt: '', resultsCount: null, addedCount: null, skippedCount: null, errorMessage: null }] : runs.data).map(run => <details key={run.id} data-run={run.id} open={runId === run.id} className="group border-b">
+          {(runId && !runs.data.some(run => run.id === runId) ? [...runs.data, runDetails.data?.run || { id: runId, status: 'Run details', startedAt: '', resultsCount: null, addedCount: null, queuedCount: null, skippedCount: null, errorMessage: null }] : runs.data).map(run => <details key={run.id} data-run={run.id} open={runId === run.id} className="group border-b">
             <summary className="flex min-h-11 cursor-pointer items-center gap-2 py-3" onClick={event => { event.preventDefault(); navigate({ run: runId === run.id ? null : String(run.id), page: null }); }}>
               <ChevronRight className="h-4 w-4 shrink-0 transition-transform duration-[140ms] group-open:rotate-90" aria-hidden="true" />
-              <span className="min-w-0 flex-1"><span className="font-mono text-sm">Run {run.id}</span>{run.startedAt && <span className="ml-2 text-sm">{new Date(run.startedAt).toLocaleString()}</span>}<span className="block font-mono text-xs text-muted-foreground">{run.resultsCount !== null && `${run.resultsCount} result records · ${run.addedCount} marked added · ${run.skippedCount} skipped`}{run.errorMessage}</span></span><Badge variant="secondary">{run.status}</Badge>
+              <span className="min-w-0 flex-1">
+                <span className="font-mono text-sm">Run {run.id}</span>
+                {run.startedAt && <span className="ml-2 text-sm">{new Date(run.startedAt).toLocaleString()}</span>}
+                <span className="block font-mono text-xs text-muted-foreground">
+                  {run.resultsCount !== null && `${run.resultsCount} result records · ${run.addedCount} marked added · ${run.skippedCount} skipped · Queued for review: ${run.queuedCount ?? 'unknown'}`}
+                  {run.errorMessage && <span className="block">{run.errorMessage}</span>}
+                </span>
+              </span>
+              <Badge variant="secondary">{run.status}</Badge>
             </summary>
             {runId === run.id && <><Link href={`${pathname}?tab=runs&run=${run.id}`} className="ml-3 text-xs text-link hover:underline">Link to run {run.id}</Link>{runContent()}</>}
           </details>)}
