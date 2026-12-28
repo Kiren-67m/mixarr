@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -27,7 +28,15 @@ interface Job {
     importSourceName?: string;
   };
   user?: { id: number; username: string; displayName: string | null } | null;
-  progress?: number;
+  progress?: number | {
+    phase?: string;
+    runId?: number;
+    lidarrAdded?: number;
+    queued?: number;
+    skipped?: number;
+    deduplicated?: number;
+    previewed?: number;
+  };
   timestamp?: number;
   finishedOn?: number;
   failedReason?: string;
@@ -62,6 +71,30 @@ function JobStatusBadge({ status }: { status: ReturnType<typeof getJobStatus> })
     case 'waiting':
       return <Badge variant="secondary"><Clock className="h-3 w-3 mr-1" />Waiting</Badge>;
   }
+}
+
+function JobCounts({ job }: { job: Job }) {
+  const progress = typeof job.progress === 'object' ? job.progress : undefined;
+  const finished = job.state === 'completed' || job.state === 'failed';
+  // A legacy progress snapshot can include previews or belong to an earlier retry.
+  const expected = job.state === 'failed' ? 'failed' : job.data.subscriptionId ? 'completed' : 'complete';
+  if (!progress || progress.lidarrAdded === undefined || (finished ? progress.phase !== expected : job.state !== 'active' || progress.phase !== 'processing')) {
+    return finished ? <p className="text-xs text-muted-foreground">Run counts unavailable</p> : null;
+  }
+  return (
+    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums">
+      {job.data.subscriptionId && progress.runId && (
+        <Link className="text-primary hover:underline" href={`/subscriptions/${job.data.subscriptionId}?tab=runs&run=${progress.runId}`}>
+          Run {progress.runId}
+        </Link>
+      )}
+      <span>{progress.lidarrAdded} added to Lidarr</span>
+      <span>{progress.queued ?? '—'} queued for review</span>
+      <span>{progress.skipped ?? '—'} skipped</span>
+      {!!progress.previewed && <span>{progress.previewed} previewed</span>}
+      {!!progress.deduplicated && <span>{progress.deduplicated} duplicates</span>}
+    </div>
+  );
 }
 
 function formatDuration(start?: number, end?: number): string {
@@ -193,11 +226,12 @@ export default function JobsPage() {
                         <span>Job {job.id} · Started: {formatTime(job.timestamp)}</span>
                         <span>Duration: {formatDuration(job.timestamp, job.finishedOn)}</span>
                       </div>
+                      <JobCounts job={job} />
                       {status === 'completed' && job.returnvalue && (
                         <div className="text-sm mt-1">
                           {job.returnvalue.artistsFound !== undefined && (
                             <span className="font-mono">
-                              Found: {job.returnvalue.artistsFound}, Added: {job.returnvalue.artistsAdded || 0}
+                              Found: {job.returnvalue.artistsFound}, Added: {job.returnvalue.artistsAdded ?? 'unknown'}
                             </span>
                           )}
                         </div>
@@ -207,7 +241,7 @@ export default function JobsPage() {
                           {job.failedReason}
                         </p>
                       )}
-                      {status === 'active' && job.progress !== undefined && (
+                      {status === 'active' && typeof job.progress === 'number' && (
                         <div className="mt-2">
                           <div className="h-2 bg-secondary rounded-full overflow-hidden">
                             <div
