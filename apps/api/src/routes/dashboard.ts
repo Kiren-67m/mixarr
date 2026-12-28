@@ -9,6 +9,46 @@ export const dashboardRouter = Router();
 
 dashboardRouter.use(requireAuth);
 
+// Read the action recorded by the worker, even if a later review changed status.
+// Keep names out of the application-wide log and scope both views to the owner.
+function subscriptionActivity(userId: number, take: number, action?: 'lidarr' | 'review', before?: number) {
+  return prisma.subscriptionResult.findMany({
+    where: {
+      subscription: { userId },
+      workerAction: action ?? { in: ['lidarr', 'review'] },
+      ...(before !== undefined && { id: { lt: before } }),
+    },
+    select: {
+      id: true, subscriptionId: true, runId: true, itemType: true, name: true,
+      artistName: true, workerAction: true, createdAt: true,
+      subscription: { select: { name: true } },
+    },
+    orderBy: { id: 'desc' },
+    take,
+  });
+}
+
+dashboardRouter.get('/subscription-activity', async (req, res) => {
+  const { action, before } = req.query;
+  if (action !== undefined && action !== 'review' && action !== 'lidarr') {
+    res.status(400).json({ error: 'Invalid action' });
+    return;
+  }
+  if (before !== undefined && (typeof before !== 'string' || !/^[1-9]\d*$/.test(before) || Number(before) > 2147483647)) {
+    res.status(400).json({ error: 'Invalid cursor' });
+    return;
+  }
+  try {
+    const limit = 20;
+    const rows = await subscriptionActivity(req.user!.id, limit + 1, action, before ? Number(before) : undefined);
+    const items = rows.slice(0, limit);
+    res.json({ items, nextCursor: rows.length > limit ? items[limit - 1].id : null });
+  } catch (error) {
+    logger.error('Failed to fetch subscription activity', { error });
+    res.status(500).json({ error: 'Failed to fetch subscription activity' });
+  }
+});
+
 // Get dashboard stats
 dashboardRouter.get('/stats', async (req, res) => {
   try {
@@ -21,7 +61,8 @@ dashboardRouter.get('/stats', async (req, res) => {
       pendingDiscoveryRecords,
       pendingReviews,
       recentRuns,
-      activeConnections
+      activeConnections,
+      recentAutoAdds,
     ] = await Promise.all([
       // Active subscriptions count
       prisma.subscription.count({
@@ -62,7 +103,8 @@ dashboardRouter.get('/stats', async (req, res) => {
       // Active connections count
       prisma.connection.count({
         where: { userId, isActive: true }
-      })
+      }),
+      subscriptionActivity(userId, 5, 'lidarr'),
     ]);
 
     res.json({
@@ -72,7 +114,8 @@ dashboardRouter.get('/stats', async (req, res) => {
         pendingDiscoveryRecords,
         pendingReviews,
         runningJobs: recentRuns,
-        activeConnections
+        activeConnections,
+        recentAutoAdds,
       }
     });
   } catch (error) {
@@ -109,7 +152,7 @@ dashboardRouter.get('/activity', async (req, res) => {
       type: 'subscription_run' as const,
       title: run.subscription.name,
       description: run.status === 'completed' 
-        ? `Added ${run.addedCount} artists, skipped ${run.skippedCount}`
+        ? `Lidarr additions: ${run.lidarrAddedCount ?? 'unknown'} · Queued for review: ${run.queuedCount ?? 'unknown'} · Skipped: ${run.skippedCount}`
         : run.status === 'failed'
         ? `Failed: ${run.errorMessage}`
         : 'Running...',
