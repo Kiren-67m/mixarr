@@ -56,7 +56,7 @@ describe.skipIf(!target)('release schema deployment against disposable MySQL', (
     expect(await db.constellationPerson.count()).toBe(0);
     expect(await db.$queryRaw`SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name`).toEqual([
       { migration_name: '0_v2_3_5' }, { migration_name: '20261011000000_legacy_enum_expansion' }, { migration_name: '20261012000000_constellation' },
-      { migration_name: '20261228000000_subscription_run_queued_count' },
+      { migration_name: '20261228000000_subscription_run_queued_count' }, { migration_name: '20261228010000_subscription_activity' },
     ]);
   });
   it.each(['v2.0.0', 'v2.1.0'])('upgrades the %s release schema while preserving every stored enum value and existing records', async version => {
@@ -73,7 +73,7 @@ describe.skipIf(!target)('release schema deployment against disposable MySQL', (
       await db.ssoProvider.create({ data: { type: provider, name: provider, config: { retained: true } } });
       await db.authIdentity.create({ data: { userId: user.id, provider, providerUserId: provider, email: `${provider}@example.invalid` } });
     }
-    const subscriptions = await db.subscription.findMany({ orderBy: { id: 'asc' } });
+    const subscriptions = await db.$queryRaw`SELECT * FROM subscriptions ORDER BY id`;
     const providers = await db.ssoProvider.findMany({ orderBy: { id: 'asc' } });
     const identities = await db.authIdentity.findMany({ orderBy: { id: 'asc' } });
     await extra();
@@ -82,7 +82,7 @@ describe.skipIf(!target)('release schema deployment against disposable MySQL', (
     expect(await db.user.findUnique({ where: { id: user.id } })).toEqual(user);
     expect(await db.userSetting.findUnique({ where: { id: setting.id } })).toEqual(setting);
     expect(await db.connection.findUnique({ where: { id: connection.id } })).toEqual(connection);
-    expect(await db.subscription.findMany({ orderBy: { id: 'asc' } })).toEqual(subscriptions);
+    expect(await db.$queryRaw`SELECT * FROM subscriptions ORDER BY id`).toMatchObject(subscriptions);
     expect(await db.ssoProvider.findMany({ orderBy: { id: 'asc' } })).toEqual(providers);
     expect(await db.authIdentity.findMany({ orderBy: { id: 'asc' } })).toEqual(identities);
     await assertExtra();
@@ -113,14 +113,39 @@ describe.skipIf(!target)('release schema deployment against disposable MySQL', (
     await oldSchema();
     await cli('db', 'execute', '--file', 'prisma/migrations/20261012000000_constellation/migration.sql', '--schema', 'prisma/schema.prisma');
     const user = await db.user.create({ data: { username: 'run-owner', displayName: 'Owner', passwordHash: 'hash' } });
-    const subscription = await db.subscription.create({ data: { userId: user.id, name: 'Weekly', type: 'lastfm_weekly_artists', config: {} } });
-    await db.$executeRaw`INSERT INTO subscription_runs (subscription_id, status, results_count) VALUES (${subscription.id}, 'completed', 7)`;
+    await db.$executeRaw`INSERT INTO subscriptions (user_id, name, type, config, updated_at)
+      VALUES (${user.id}, 'Weekly', 'lastfm_weekly_artists', '{}', NOW())`;
+    await db.$executeRaw`INSERT INTO subscription_runs (subscription_id, status, results_count)
+      SELECT id, 'completed', 7 FROM subscriptions WHERE user_id = ${user.id}`;
     await db.constellationPerson.create({ data: { personId: 42, displayName: 'Retained graph person' } });
     await extra();
     await deploy();
-    expect(await db.subscriptionRun.findFirstOrThrow()).toMatchObject({ resultsCount: 7, queuedCount: null });
+    expect(await db.subscriptionRun.findFirstOrThrow()).toMatchObject({ resultsCount: 7, queuedCount: null, lidarrAddedCount: null });
+    expect(await db.subscription.findFirstOrThrow()).toMatchObject({
+      lidarrAddedTotal: 0, reviewQueuedTotal: 0, countersSince: expect.any(Date),
+    });
     expect((await db.constellationPerson.findUniqueOrThrow({ where: { personId: 42 } })).displayName).toBe('Retained graph person');
     await assertExtra();
+  });
+  it('preserves known queue counts when only the activity migration is missing', async () => {
+    await oldSchema();
+    for (const migration of ['20261012000000_constellation', '20261228000000_subscription_run_queued_count']) {
+      await cli('db', 'execute', '--file', `prisma/migrations/${migration}/migration.sql`, '--schema', 'prisma/schema.prisma');
+    }
+    const user = await db.user.create({ data: { username: 'queue-owner', displayName: 'Owner', passwordHash: 'hash' } });
+    await db.$executeRaw`INSERT INTO subscriptions (user_id, name, type, config, updated_at)
+      VALUES (${user.id}, 'Weekly', 'lastfm_weekly_artists', '{}', NOW())`;
+    await db.$executeRaw`INSERT INTO subscription_runs (subscription_id, status, queued_count)
+      SELECT id, 'completed', 4 FROM subscriptions WHERE user_id = ${user.id}`;
+    await deploy();
+    expect(await db.subscriptionRun.findFirstOrThrow()).toMatchObject({ queuedCount: 4, lidarrAddedCount: null });
+  });
+  it('rejects partial activity columns before adopting an existing installation', async () => {
+    await oldSchema();
+    await cli('db', 'execute', '--file', 'prisma/migrations/20261012000000_constellation/migration.sql', '--schema', 'prisma/schema.prisma');
+    await db.$executeRawUnsafe('ALTER TABLE subscriptions ADD COLUMN review_queued_total INTEGER NOT NULL DEFAULT 0');
+    await expect(deploy()).rejects.toThrow('Database does not match');
+    expect(await historyCount()).toBe(0n);
   });
   it('adopts the compatibility migration on an already-migrated current database without replaying table creation', async () => {
     await oldSchema();
