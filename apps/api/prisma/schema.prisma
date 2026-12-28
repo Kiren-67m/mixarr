@@ -242,6 +242,7 @@ model SubscriptionRun {
   status         RunStatus
   resultsCount   Int       @default(0) @map("results_count")
   addedCount     Int       @default(0) @map("added_count")
+  queuedCount    Int?      @map("queued_count")
   skippedCount   Int       @default(0) @map("skipped_count")
   errorMessage   String?   @map("error_message") @db.Text
   startedAt      DateTime  @default(now()) @map("started_at")
