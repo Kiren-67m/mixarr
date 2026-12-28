@@ -1009,6 +1009,7 @@ export interface SubscriptionRun {
   status: string;
   resultsCount: number;
   addedCount: number;
+  queuedCount: number | null;
   skippedCount: number;
   errorMessage: string | null;
   startedAt: string;
