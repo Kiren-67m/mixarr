@@ -8,7 +8,8 @@ import { ResultState } from '@/components/ui/result-state';
 import { Select } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/layout/page-header';
-import { useLogs } from '@/lib/hooks';
+import { useLogs, useSubscriptionActivity } from '@/lib/hooks';
+import { SubscriptionActivity } from '@/components/feed/SubscriptionActivity';
 import { useQueryClient } from '@tanstack/react-query';
 import ChevronRight from 'lucide-react/dist/esm/icons/chevron-right';
 import Filter from 'lucide-react/dist/esm/icons/filter';
@@ -36,7 +37,33 @@ const categoryOptions = [
 
 const PAGE_SIZE = 100;
 
+function SubscriptionHistory() {
+  const [action, setAction] = useState('');
+  const history = useSubscriptionActivity(action);
+  const items = history.data?.pages.flatMap(page => page.items) ?? [];
+  return (
+    <div className="mt-2 border-t pt-3">
+      <div className="flex flex-wrap items-center gap-2">
+        {([['', 'All actions'], ['lidarr', 'Lidarr auto-adds'], ['review', 'Review queue']] as const).map(([value, label]) => (
+          <Button key={value} size="sm" variant={value === action ? 'default' : 'outline'}
+            aria-pressed={value === action} onClick={() => setAction(value)}>{label}</Button>
+        ))}
+      </div>
+      {history.isLoading && <Skeleton className="mt-2 h-12" />}
+      {history.isSuccess && !items.length && <p className="mt-3 text-sm">No recorded actions for this filter.</p>}
+      <SubscriptionActivity items={items} />
+      {history.isError ? (
+        <ResultState kind="error" message="Subscription history unavailable"
+          action={<Button onClick={() => void (history.isFetchNextPageError ? history.fetchNextPage() : history.refetch())}>Retry history</Button>} />
+      ) : history.hasNextPage && (
+        <Button variant="outline" disabled={history.isFetching} onClick={() => void history.fetchNextPage()}>Older actions</Button>
+      )}
+    </div>
+  );
+}
+
 export default function LogsPage() {
+  const [showHistory, setShowHistory] = useState(false);
   const queryClient = useQueryClient();
   const [level, setLevel] = useState('');
   const [category, setCategory] = useState('');
@@ -93,6 +120,13 @@ export default function LogsPage() {
           Refresh
         </Button>
       </PageHeader>
+
+      <details className="mb-4 rounded-button border border-border p-3" onToggle={event => setShowHistory(event.currentTarget.open)}>
+        <summary className="cursor-pointer text-sm font-medium">
+          Your subscription history <span className="text-muted-foreground">· Lidarr auto-adds and review queue</span>
+        </summary>
+        {showHistory && <SubscriptionHistory />}
+      </details>
 
       {/* Filters */}
       <Card className="mb-4">
