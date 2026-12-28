@@ -3,7 +3,7 @@ import express from 'express';
 import request from 'supertest';
 
 const db = vi.hoisted(() => ({
-  subscription: { count: vi.fn() }, subscriptionResult: { count: vi.fn() },
+  subscription: { count: vi.fn() }, subscriptionResult: { count: vi.fn(), findMany: vi.fn() },
   reviewItem: { count: vi.fn() }, subscriptionRun: { count: vi.fn(), findMany: vi.fn() },
   connection: { count: vi.fn(), findMany: vi.fn() },
 }));
@@ -18,17 +18,21 @@ app.use('/api/dashboard', dashboardRouter);
 beforeEach(() => {
   vi.resetAllMocks(); db.subscription.count.mockResolvedValue(2); db.subscriptionResult.count.mockResolvedValue(4);
   db.reviewItem.count.mockResolvedValue(3); db.subscriptionRun.count.mockResolvedValue(1); db.connection.count.mockResolvedValue(5);
+  db.subscriptionResult.findMany.mockResolvedValue([]);
   db.subscriptionRun.findMany.mockResolvedValue([]); db.connection.findMany.mockResolvedValue([]);
 });
 describe('authenticated dashboard stats router', () => {
   it('returns separately named record counts and never sums review decisions into artist additions', async () => {
     const response = await request(app).get('/api/dashboard/stats');
     expect(response.status).toBe(200);
-    expect(response.body.stats).toEqual({ activeSubscriptions: 2, subscriptionRecordsMarkedAdded: 4, pendingDiscoveryRecords: 4, pendingReviews: 3, runningJobs: 1, activeConnections: 5 });
+    expect(response.body.stats).toEqual({ activeSubscriptions: 2, subscriptionRecordsMarkedAdded: 4, pendingDiscoveryRecords: 4, pendingReviews: 3, runningJobs: 1, activeConnections: 5, recentAutoAdds: [] });
     expect(db.reviewItem.count).toHaveBeenCalledExactlyOnceWith({ where: { userId: 1, status: 'pending' } });
   });
   it.each(['user', 'admin'])('scopes every stats query to the requesting %s', async role => {
     await request(app).get('/api/dashboard/stats').set('x-user', '7').set('x-role', role);
+    expect(db.subscriptionResult.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { subscription: { userId: 7 }, workerAction: 'lidarr' }, take: 5,
+    }));
     expect(db.subscription.count).toHaveBeenCalledWith({ where: { userId: 7, isActive: true } });
     expect(db.subscriptionResult.count).toHaveBeenCalledWith({ where: { subscription: { userId: 7 }, status: 'added', processedAt: { gte: expect.any(Date) } } });
     expect(db.subscriptionResult.count).toHaveBeenCalledWith({ where: { subscription: { userId: 7 }, itemType: 'artist', status: { in: ['pending', 'queued'] } } });
@@ -43,7 +47,7 @@ describe('authenticated dashboard stats router', () => {
   });
   it('returns actual zeroes for an empty actor', async () => {
     for (const model of [db.subscription, db.subscriptionResult, db.reviewItem, db.subscriptionRun, db.connection]) model.count.mockResolvedValue(0);
-    const response = await request(app).get('/api/dashboard/stats'); expect(Object.values(response.body.stats)).toEqual([0, 0, 0, 0, 0, 0]);
+    const response = await request(app).get('/api/dashboard/stats'); expect(Object.values(response.body.stats)).toEqual([0, 0, 0, 0, 0, 0, []]);
   });
   it('rejects an anonymous actor before reading counts', async () => {
     expect((await request(app).get('/api/dashboard/stats').set('x-anonymous', '1')).status).toBe(401);
@@ -67,5 +71,35 @@ describe('other dashboard reads', () => {
     const response = await request(app).get('/api/dashboard/connections/summary').set('x-user', '7');
     expect(response.body.summary).toMatchObject({ total: 2, active: 1 });
     expect(db.connection.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: 7 } }));
+  });
+});
+
+describe('subscription action history', () => {
+  it.each(['user', 'admin'])('limits %s history to owned worker actions and paginates by id', async role => {
+    db.subscriptionResult.findMany.mockResolvedValue(Array.from({ length: 21 }, (_, i) => ({ id: 50 - i })));
+    const response = await request(app).get('/api/dashboard/subscription-activity?action=review&before=51')
+      .set('x-user', '7').set('x-role', role);
+    expect(response.body.items).toHaveLength(20);
+    expect(response.body.nextCursor).toBe(31);
+    expect(db.subscriptionResult.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { subscription: { userId: 7 }, workerAction: 'review', id: { lt: 51 } },
+      take: 21, orderBy: { id: 'desc' },
+    }));
+  });
+
+  it('excludes unverified legacy and manually approved records', async () => {
+    const response = await request(app).get('/api/dashboard/subscription-activity');
+    expect(response.body).toEqual({ items: [], nextCursor: null });
+    expect(db.subscriptionResult.findMany.mock.calls[0][0].where).toEqual({
+      subscription: { userId: 1 }, workerAction: { in: ['lidarr', 'review'] },
+    });
+  });
+
+  it('refuses anonymous requests and invalid filters before querying', async () => {
+    const path = '/api/dashboard/subscription-activity';
+    await request(app).get(path).set('x-anonymous', '1').expect(401);
+    await request(app).get(path + '?action=manual').expect(400);
+    await request(app).get(path + '?before=-1').expect(400);
+    expect(db.subscriptionResult.findMany).not.toHaveBeenCalled();
   });
 });
