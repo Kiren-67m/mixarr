@@ -18,6 +18,7 @@ const legacySchemas = ['v2.1.0', 'v2.0.0'].map(version =>
 const BASELINE = '0_v2_3_5';
 const LEGACY_ENUMS = '20261011000000_legacy_enum_expansion';
 const CONSTELLATION = '20261012000000_constellation';
+const QUEUED_COUNT = '20261228000000_subscription_run_queued_count';
 
 /** Extra tables are ignored only in schema comparisons; this SQL is never executed. */
 export function onlyUnmanagedTableDrops(sql: string, managed: ReadonlySet<string>): boolean {
@@ -50,15 +51,22 @@ export async function deploySchema(): Promise<void> {
     const applied = new Set(history.filter(m => m.finished_at && !m.rolled_back_at).map(m => m.migration_name));
     const currentSchema = await readFile(schema, 'utf8');
     const managed = new Set([...currentSchema.matchAll(/@@map\("([^"]+)"\)/g)].map(m => m[1]));
-    const matches = async (target: string) => onlyUnmanagedTableDrops(await prisma(
+    const diff = (target: string) => prisma(
       'migrate', 'diff', '--from-schema-datasource', schema, '--to-schema-datamodel', target, '--script',
-    ), managed);
+    );
+    const matches = async (target: string) => onlyUnmanagedTableDrops(await diff(target), managed);
 
     // Check existing layouts before the enum migration can touch stored values,
     // including databases that already recorded the shared table baseline.
     if (tables.some(t => t.name !== '_prisma_migrations') && (!applied.has(BASELINE) || !applied.has(LEGACY_ENUMS))) {
-      const alreadyCurrent = await matches(schema);
-      const currentEnums = alreadyCurrent || await matches(baseline);
+      const changes = await diff(schema);
+      const alreadyCurrent = onlyUnmanagedTableDrops(changes, managed);
+      // Pre-counter db-push installs already have the constellation tables.
+      // Allow only the exact missing column in addition to unmanaged tables.
+      const hasConstellation = onlyUnmanagedTableDrops(
+        changes.replace(/^ALTER TABLE `subscription_runs` ADD COLUMN `queued_count` INTEGER NULL;$/m, ''), managed,
+      );
+      const currentEnums = hasConstellation || await matches(baseline);
       let knownLegacy = false;
       if (!currentEnums && !applied.has(LEGACY_ENUMS)) {
         for (const legacy of legacySchemas) {
@@ -71,14 +79,14 @@ export async function deploySchema(): Promise<void> {
       console.log('Verified supported release schema; adopting migration history.');
       // Released v2 layouts share the baseline tables; the checked pending
       // migration expands their older enums before creating constellation tables.
-      if (!applied.has(BASELINE)) {
-        console.log(await prisma('migrate', 'resolve', '--schema', schema, '--applied', BASELINE));
-      }
-      if (currentEnums && !applied.has(LEGACY_ENUMS)) {
-        console.log(await prisma('migrate', 'resolve', '--schema', schema, '--applied', LEGACY_ENUMS));
-      }
-      if (alreadyCurrent && !applied.has(CONSTELLATION)) {
-        console.log(await prisma('migrate', 'resolve', '--schema', schema, '--applied', CONSTELLATION));
+      const present = [BASELINE];
+      if (currentEnums) present.push(LEGACY_ENUMS);
+      if (hasConstellation) present.push(CONSTELLATION);
+      if (alreadyCurrent) present.push(QUEUED_COUNT);
+      for (const migration of present) {
+        if (!applied.has(migration)) {
+          console.log(await prisma('migrate', 'resolve', '--schema', schema, '--applied', migration));
+        }
       }
     }
     console.log(await prisma('migrate', 'deploy', '--schema', schema));
