@@ -47,15 +47,16 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
 
   // Retain partial counters for the run-level failure handler.
   let added = 0;
+  let lidarrAdded = 0;
   let skipped = 0;
   let queued = 0;
   let previewed = 0;
 
   // Count the queue write even if recording the corresponding result fails.
-  const queueForReview = async (input: ReviewItemInput): Promise<'queued' | 'deduplicated'> => {
+  const queueForReview = async (input: ReviewItemInput) => {
     const { created } = await findOrCreateReviewItem(input);
     if (created) queued++;
-    return created ? 'queued' : 'deduplicated';
+    return created ? { status: 'queued', workerAction: 'review' } : { status: 'deduplicated' };
   };
 
   // Create run record
@@ -66,6 +67,38 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
       startedAt: new Date(),
     },
   });
+
+  let finalized = false;
+  let resultsCount = 0;
+  const finishRun = async (status: 'completed' | 'failed', errorMessage?: string) => {
+    const completedAt = new Date();
+    // Commit the run and its lifetime contribution together. A late notification
+    // error or a retried database write must never increment the totals twice.
+    await prisma.$transaction([
+      prisma.subscriptionRun.update({
+        where: { id: run.id, status: 'running' },
+        data: {
+          status, errorMessage, completedAt, resultsCount,
+          addedCount: added, lidarrAddedCount: lidarrAdded, queuedCount: queued, skippedCount: skipped,
+        },
+      }),
+      prisma.subscription.update({
+        where: { id: subscriptionId },
+        data: {
+          lastRun: completedAt, lastRunStatus: status, lastRunCount: added + queued + previewed,
+          lidarrAddedTotal: { increment: lidarrAdded },
+          reviewQueuedTotal: { increment: queued },
+        },
+      }),
+    ]);
+    finalized = true;
+    // BullMQ retains this exact attempt's counters even after a failed job.
+    try {
+      await job.updateProgress({ phase: status, runId: run.id, lidarrAdded, queued, skipped, previewed });
+    } catch (error) {
+      logger.warn('Could not publish subscription job counters', { runId: run.id, error: String(error) });
+    }
+  };
 
   try {
     // Get subscription details with its linked connection
@@ -191,6 +224,8 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
       originalCount: artistsForDedup.length,
       dedupedCount: artists.length,
     });
+
+    resultsCount = artists.length + albumsToAdd.length;
 
     // Resolve artist images once per run (Redis-cached, bounded concurrency)
     // so result rows are stored with imageUrl and reads never hit Deezer.
@@ -324,7 +359,7 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
             itemType: 'artist',
             name: artist.name,
             mbid,
-            status: reviewStatus,
+            ...reviewStatus,
             sources: sourcesArray,
             imageUrl: artistImageMap.get(artist.name),
             matchCount: sourcesArray.length,
@@ -349,7 +384,7 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
               itemType: 'artist',
               name: artist.name,
               mbid,
-              status: reviewStatus,
+              ...reviewStatus,
               skipReason: 'no_slskd_connection',
               sources: sourcesArray,
               imageUrl: artistImageMap.get(artist.name),
@@ -402,7 +437,7 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
                 itemType: 'artist',
                 name: artist.name,
                 mbid,
-                status: reviewStatus,
+                ...reviewStatus,
                 skipReason: slskdResult.status === 'not_found' ? 'not_found_on_soulseek' : undefined,
                 sources: sourcesArray,
                 imageUrl: artistImageMap.get(artist.name),
@@ -480,7 +515,7 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
               itemType: 'artist',
               name: artist.name,
               mbid,
-              status: reviewStatus,
+              ...reviewStatus,
               skipReason: 'no_lidarr_connection',
               sources: sourcesArray,
               imageUrl: artistImageMap.get(artist.name),
@@ -512,7 +547,7 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
           }
 
           // Use addArtistWithCacheWarm for reliable metadata - cache warming is critical
-          await lidarr.addArtistWithCacheWarm(
+          const outcome = await lidarr.addArtistWithCacheWarm(
             mbid,
             qpId,
             mpId,
@@ -523,7 +558,13 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
             lidarrConfig?.monitorOption || 'all',
             lidarrConfig?.monitorNewItems || 'all'
           );
-          added++;
+          if (outcome.alreadyInLibrary) {
+            skipped++;
+            alreadyInLibrary++;
+          } else {
+            added++;
+            lidarrAdded++;
+          }
           await prisma.subscriptionResult.create({
             data: {
               subscriptionId,
@@ -531,7 +572,9 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
               itemType: 'artist',
               name: artist.name,
               mbid,
-              status: 'added',
+              ...(outcome.alreadyInLibrary
+                ? { status: 'skipped', skipReason: 'already_in_library' }
+                : { status: 'added', workerAction: 'lidarr', processedAt: new Date() }),
               sources: sourcesArray,
               imageUrl: artistImageMap.get(artist.name),
               matchCount: sourcesArray.length,
@@ -587,6 +630,7 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
 
       await job.updateProgress({
         phase: 'processing',
+        lidarrAdded,
         current: i + 1,
         total: artists.length,
         added,
@@ -649,7 +693,7 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
             albumMbid: album.albumMbid,  // Album MBID for targeted download
             releaseDate: album.releaseDate,
             releaseType: album.releaseType,
-            status: reviewStatus,
+            ...reviewStatus,
             sources: sourcesArray,
             imageUrl: artistImageMap.get(album.artistName),
             matchCount: 1,
@@ -660,6 +704,7 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
       
       await job.updateProgress({
         phase: 'processing-albums',
+        lidarrAdded,
         current: i + 1,
         total: albumsToAdd.length,
         added,
@@ -669,35 +714,15 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
       });
     }
 
-    // Update run record
-    const totalResults = artists.length + albumsToAdd.length;
-    await prisma.subscriptionRun.update({
-      where: { id: run.id },
-      data: {
-        status: 'completed',
-        resultsCount: totalResults,
-        addedCount: added,
-        queuedCount: queued,
-        skippedCount: skipped,
-        completedAt: new Date(),
-      },
-    });
-
-    // Update subscription last run
-    await prisma.subscription.update({
-      where: { id: subscriptionId },
-      data: { 
-        lastRun: new Date(),
-        lastRunStatus: 'completed',
-        lastRunCount: added + queued + previewed,
-      },
-    });
+    await finishRun('completed');
 
     // Log the result
     await addLogEntry('info', 'subscription', `Subscription "${subscription.name}" completed`, {
       subscriptionId,
       subscriptionName: subscription.name,
       type: subscription.type,
+      runId: run.id,
+      lidarrAdded,
       // Discovery funnel metrics
       fetched: artistsForDedup.length,
       deduped: dedupedCount,
@@ -719,32 +744,12 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
 
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    // Report partial progress for run-fatal errors; per-artist failures are handled inside the loop.
-    await prisma.subscriptionRun.update({
-      where: { id: run.id },
-      data: {
-        status: 'failed',
-        errorMessage,
-        addedCount: added,
-        queuedCount: queued,
-        skippedCount: skipped,
-        completedAt: new Date(),
-      },
-    });
-
-    // Update subscription last run status to failed
-    await prisma.subscription.update({
-      where: { id: subscriptionId },
-      data: {
-        lastRun: new Date(),
-        lastRunStatus: 'failed',
-        lastRunCount: added + queued + previewed,
-      },
-    });
+    if (finalized) throw error;
+    await finishRun('failed', errorMessage);
 
     // Log the error
     await addLogEntry('error', 'subscription', `Subscription run failed: ${errorMessage}`, {
-      subscriptionId,
+      subscriptionId, runId: run.id, lidarrAdded, queued, skipped,
       error: errorMessage,
     });
 

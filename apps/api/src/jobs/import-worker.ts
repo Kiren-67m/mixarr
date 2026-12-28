@@ -27,6 +27,12 @@ interface ImportItem {
 
 async function processImport(job: Job<ImportJobData>): Promise<void> {
   const { importSourceId, userId, mode } = job.data;
+  let added = 0;
+  let skipped = 0;
+  let queued = 0;
+  let deduplicated = 0;
+  let previewed = 0;
+  const counts = () => ({ lidarrAdded: added, skipped, queued, deduplicated, previewed });
 
   try {
     // Get import source
@@ -170,9 +176,10 @@ async function processImport(job: Job<ImportJobData>): Promise<void> {
 
     // Handle based on mode
     if (mode === 'preview') {
+      previewed = enrichedItems.length;
       // Just return the items - they'll be sent via WebSocket
       await job.updateProgress({
-        phase: 'complete',
+        phase: 'complete', ...counts(),
         items: enrichedItems,
       });
       return;
@@ -180,8 +187,6 @@ async function processImport(job: Job<ImportJobData>): Promise<void> {
 
     if (mode === 'queue') {
       // Add to review queue (with deduplication)
-      let queued = 0;
-      let deduplicated = 0;
 
       for (const item of enrichedItems) {
         const result = await findOrCreateReviewItem({
@@ -202,8 +207,7 @@ async function processImport(job: Job<ImportJobData>): Promise<void> {
 
       await job.updateProgress({
         phase: 'complete',
-        queued,
-        deduplicated,
+        ...counts(),
       });
       return;
     }
@@ -213,8 +217,6 @@ async function processImport(job: Job<ImportJobData>): Promise<void> {
       // No Lidarr - degrade to queue mode
       await addLogEntry('warn', 'import', 'Auto mode degraded to queue - no Lidarr connection', { importSourceId });
       
-      let queued = 0;
-      let deduplicated = 0;
       for (const item of items) {
         const result = await findOrCreateReviewItem({
           userId,
@@ -237,7 +239,7 @@ async function processImport(job: Job<ImportJobData>): Promise<void> {
         data: { lastRun: new Date() },
       });
       
-      await job.updateProgress({ phase: 'complete', queued, deduplicated, message: 'Degraded to queue mode (no Lidarr)' });
+      await job.updateProgress({ phase: 'complete', ...counts(), message: 'Degraded to queue mode (no Lidarr)' });
       return;
     }
 
@@ -248,9 +250,6 @@ async function processImport(job: Job<ImportJobData>): Promise<void> {
     const cache = new LidarrCache(lidarr);
     await cache.refresh();
     const musicbrainz = new MusicBrainzService();
-
-    let added = 0;
-    let skipped = 0;
 
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
@@ -289,7 +288,7 @@ async function processImport(job: Job<ImportJobData>): Promise<void> {
         }
 
         // Use addArtistWithCacheWarm for reliable metadata - cache warming is critical
-        await lidarr.addArtistWithCacheWarm(
+        const outcome = await lidarr.addArtistWithCacheWarm(
           mbid,
           qpId,
           mpId,
@@ -300,7 +299,8 @@ async function processImport(job: Job<ImportJobData>): Promise<void> {
           lidarrConfig.monitorOption || 'all',
           lidarrConfig.monitorNewItems || 'all'
         );
-        added++;
+        if (outcome.alreadyInLibrary) skipped++;
+        else added++;
       } catch {
         skipped++;
       }
@@ -310,7 +310,7 @@ async function processImport(job: Job<ImportJobData>): Promise<void> {
         current: i + 1,
         total: items.length,
         added,
-        skipped,
+        ...counts(),
       });
     }
 
@@ -323,10 +323,15 @@ async function processImport(job: Job<ImportJobData>): Promise<void> {
     await job.updateProgress({
       phase: 'complete',
       added,
-      skipped,
+      ...counts(),
     });
 
   } catch (error) {
+    try {
+      await job.updateProgress({ phase: 'failed', ...counts() });
+    } catch (progressError) {
+      logger.warn('Could not publish import job counters', { error: String(progressError) });
+    }
     throw error;
   }
 }
