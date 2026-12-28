@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { SubscriptionActivity } from './SubscriptionActivity';
 import { useDashboardStats } from '@/lib/hooks';
 import { useAuth } from '@/lib/auth';
 import { Button } from '@/components/ui/button';
@@ -28,6 +29,12 @@ export function DashboardTiles() {
         </li>;
       })}
     </ul>
+    {!!stats?.recentAutoAdds?.length && (
+      <div className="border-t border-border px-3 pt-3">
+        <h2 className="text-sm font-medium">Recent Lidarr auto-adds</h2>
+        <SubscriptionActivity items={stats.recentAutoAdds} />
+      </div>
+    )}
     {!admin && <nav aria-label="Your record lists" className="border-t border-border px-3 py-2 text-xs">
       <Link href="/subscriptions" className="text-primary underline">Open your subscriptions</Link>
     </nav>}
