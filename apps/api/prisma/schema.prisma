@@ -154,6 +154,10 @@ model Subscription {
   lastRun        DateTime?          @map("last_run")
   lastRunStatus  String?            @map("last_run_status") @db.VarChar(50)
   lastRunCount   Int?               @map("last_run_count")
+  // Lifetime counters survive the 30-day run retention window.
+  countersSince  DateTime           @default(now()) @map("counters_since")
+  lidarrAddedTotal Int              @default(0) @map("lidarr_added_total")
+  reviewQueuedTotal Int             @default(0) @map("review_queued_total")
   nextRun        DateTime?          @map("next_run")
   createdAt      DateTime           @default(now()) @map("created_at")
   updatedAt      DateTime           @updatedAt @map("updated_at")
@@ -243,6 +247,7 @@ model SubscriptionRun {
   resultsCount   Int       @default(0) @map("results_count")
   addedCount     Int       @default(0) @map("added_count")
   queuedCount    Int?      @map("queued_count")
+  lidarrAddedCount Int?    @map("lidarr_added_count")
   skippedCount   Int       @default(0) @map("skipped_count")
   errorMessage   String?   @map("error_message") @db.Text
   startedAt      DateTime  @default(now()) @map("started_at")
@@ -284,6 +289,8 @@ model SubscriptionResult {
   tags           String?   @db.Text // Comma-separated
   imageUrl       String?   @map("image_url") @db.VarChar(500)
   
+  // Original worker action survives later changes to review status.
+  workerAction   String?   @map("worker_action") @db.VarChar(20)
   // Processing status
   status         String    @default("pending") @db.VarChar(50) // 'pending', 'added', 'skipped', 'queued', 'failed', 'rejected'
   skipReason     String?   @map("skip_reason") @db.VarChar(100)
@@ -297,6 +304,7 @@ model SubscriptionResult {
   @@index([subscriptionId])
   @@index([status])
   @@index([createdAt])
+  @@index([workerAction, id])
   @@map("subscription_results")
 }
 
