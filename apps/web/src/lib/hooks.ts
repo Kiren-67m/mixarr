@@ -279,7 +279,20 @@ export function useRestoreDecision(kind: 'feed' | 'review') {
 
 // Dashboard Hooks
 
+export interface SubscriptionActivityItem {
+  id: number;
+  subscriptionId: number;
+  subscription: { name: string };
+  runId: number | null;
+  itemType: string;
+  name: string;
+  artistName: string | null;
+  workerAction: 'lidarr' | 'review';
+  createdAt: string;
+}
+
 interface DashboardStats {
+  recentAutoAdds?: SubscriptionActivityItem[];
   activeSubscriptions: number;
   subscriptionRecordsMarkedAdded: number;
   pendingDiscoveryRecords: number;
@@ -360,6 +373,9 @@ interface Subscription {
   lastRun: string | null;
   lastRunStatus: 'success' | 'completed' | 'failed' | 'running' | null;
   lastRunCount: number | null;
+  countersSince?: string;
+  lidarrAddedTotal?: number;
+  reviewQueuedTotal?: number;
   nextRun: string | null;
   user?: { username: string; displayName: string };
 }
@@ -698,6 +714,26 @@ interface LogsParams {
   offset?: number;
 }
 
+export function useSubscriptionActivity(action: string) {
+  const { user } = useAuth();
+  return useInfiniteQuery({
+    queryKey: ['logs', 'subscription-activity', user?.id, action],
+    enabled: !!user,
+    initialPageParam: null as number | null,
+    queryFn: async ({ pageParam, signal }) => {
+      const params = new URLSearchParams();
+      if (action) params.set('action', action);
+      if (pageParam !== null) params.set('before', String(pageParam));
+      const { data, error } = await api.get<{ items: SubscriptionActivityItem[]; nextCursor: number | null }>(
+        `/api/dashboard/subscription-activity?${params}`, { signal },
+      );
+      if (error) throw new Error(error);
+      return data!;
+    },
+    getNextPageParam: page => page.nextCursor,
+  });
+}
+
 export function useLogs(params: LogsParams) {
   const queryParams = new URLSearchParams();
   if (params.level) queryParams.set('level', params.level);
@@ -1009,6 +1045,7 @@ export interface SubscriptionRun {
   status: string;
   resultsCount: number;
   addedCount: number;
+  lidarrAddedCount: number | null;
   queuedCount: number | null;
   skippedCount: number;
   errorMessage: string | null;
