@@ -54,7 +54,7 @@ describe('subscription catalog rows', () => {
   });
   it('shows explicit schedule and completed zero added-or-queued record evidence', () => {
     show(); expect(screen.getByText('Daily at midnight')).toBeInTheDocument();
-    expect(screen.getByText(/Last run: Completed/)).toHaveTextContent('Last run: Completed · 0 records marked added or queued');
+    expect(screen.getByText(/Last run: Completed/)).toHaveTextContent('Last run: Completed · 0 records marked added, queued or previewed');
     expect(screen.getByText('0')).toHaveClass('font-mono');
     expect(screen.queryByText(/0 artists/)).not.toBeInTheDocument();
   });
@@ -66,6 +66,6 @@ describe('subscription catalog rows', () => {
   it('does not manufacture a result count or run date without evidence', () => {
     show({ schedule: null, lastRun: null, lastRunStatus: null, lastRunCount: null });
     expect(screen.getByText('Manual only')).toBeInTheDocument(); expect(screen.getByText('Not run yet')).toBeInTheDocument();
-    expect(screen.queryByText(/0 records marked added or queued/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/0 records marked added, queued or previewed/)).not.toBeInTheDocument();
   });
 });

@@ -33,6 +33,9 @@ export interface Subscription {
   lastRun: string | null;
   lastRunStatus: 'success' | 'completed' | 'failed' | 'running' | null;
   lastRunCount: number | null;
+  countersSince?: string;
+  lidarrAddedTotal?: number;
+  reviewQueuedTotal?: number;
   nextRun: string | null;
   user?: { username: string; displayName: string };
 }
@@ -80,8 +83,17 @@ export function SubscriptionCard({ subscription: sub, currentUser: user, isRunni
           {descriptor !== name && <p className="mt-1 break-words text-sm text-muted-foreground">{descriptor}</p>}
           <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <span>{scheduleLabel}</span>
-            {sub.lastRun || sub.lastRunStatus ? <span><span className={sub.lastRunStatus === 'failed' ? 'text-destructive' : undefined}>Last run: {runStatus}{sub.lastRunCount !== null && <> · <span className="font-mono">{sub.lastRunCount}</span> records marked added or queued</>}</span>{sub.lastRun && <> · <time dateTime={sub.lastRun}>{new Date(sub.lastRun).toLocaleString()}</time></>}</span> : <span>Not run yet</span>}
+            {sub.lastRun || sub.lastRunStatus ? <span><span className={sub.lastRunStatus === 'failed' ? 'text-destructive' : undefined}>Last run: {runStatus}{sub.lastRunCount !== null && <> · <span className="font-mono">{sub.lastRunCount}</span> records marked added, queued or previewed</>}</span>{sub.lastRun && <> · <time dateTime={sub.lastRun}>{new Date(sub.lastRun).toLocaleString()}</time></>}</span> : <span>Not run yet</span>}
           </div>
+          {sub.countersSince && (
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+              <Link className="text-primary hover:underline" href={`/subscriptions/${sub.id}?tab=runs`}>
+                Totals since {new Date(sub.countersSince).toLocaleDateString()}
+              </Link>
+              <span><strong className="font-mono">{sub.lidarrAddedTotal ?? '—'}</strong> added to Lidarr</span>
+              <span><strong className="font-mono">{sub.reviewQueuedTotal ?? '—'}</strong> queued for review</span>
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Link href={`/subscriptions/${sub.id}?tab=results`} className="inline-flex min-h-11 items-center px-2 text-sm text-primary hover:underline">View results</Link>
