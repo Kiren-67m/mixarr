@@ -15,7 +15,7 @@ import { getArtistImages } from '../services/artist-images.js';
 import { addLogEntry } from '../routes/logs.js';
 import { deduplicateResults } from '../utils/deduplication.js';
 import { isSlskdConfig, LidarrConnectionConfig, normalizeLidarrConfig } from '../types/connections.js';
-import { findOrCreateReviewItem } from '../utils/review-queue.js';
+import { findOrCreateReviewItem, type ReviewItemInput } from '../utils/review-queue.js';
 import { notificationService } from '../services/notifications.js';
 import { createLogger } from '../lib/logger.js';
 import { SlskdService } from '../services/slskd.js';
@@ -49,6 +49,14 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
   let added = 0;
   let skipped = 0;
   let queued = 0;
+  let previewed = 0;
+
+  // Count the queue write even if recording the corresponding result fails.
+  const queueForReview = async (input: ReviewItemInput): Promise<'queued' | 'deduplicated'> => {
+    const { created } = await findOrCreateReviewItem(input);
+    if (created) queued++;
+    return created ? 'queued' : 'deduplicated';
+  };
 
   // Create run record
   const run = await prisma.subscriptionRun.create({
@@ -299,10 +307,10 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
             matchCount: sourcesArray.length,
           },
         });
-        queued++;
+        previewed++;
       } else if (resultHandling === 'queue') {
         // Add to review queue for manual approval (with deduplication)
-        const reviewResult = await findOrCreateReviewItem({
+        const reviewStatus = await queueForReview({
           userId,
           artistName: artist.name,
           mbid,
@@ -316,22 +324,19 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
             itemType: 'artist',
             name: artist.name,
             mbid,
-            status: reviewResult.created ? 'queued' : 'deduplicated',
+            status: reviewStatus,
             sources: sourcesArray,
             imageUrl: artistImageMap.get(artist.name),
             matchCount: sourcesArray.length,
           },
         });
-        if (reviewResult.created) {
-          queued++;
-        }
       } else if (resultHandling === 'slskd_preview' || resultHandling === 'slskd_queue' || resultHandling === 'slskd_auto') {
         // slskd modes - search Soulseek and handle based on mode
         const sourcesArray = artist.source.includes(',') ? artist.source.split(',') : [artist.source];
 
         if (!slskdProcessor || !slskdConnectionId) {
           // No slskd connection - degrade to queue mode
-          const reviewResult = await findOrCreateReviewItem({
+          const reviewStatus = await queueForReview({
             userId,
             artistName: artist.name,
             mbid,
@@ -344,16 +349,13 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
               itemType: 'artist',
               name: artist.name,
               mbid,
-              status: reviewResult.created ? 'queued' : 'deduplicated',
+              status: reviewStatus,
               skipReason: 'no_slskd_connection',
               sources: sourcesArray,
               imageUrl: artistImageMap.get(artist.name),
               matchCount: sourcesArray.length,
             },
           });
-          if (reviewResult.created) {
-            queued++;
-          }
           continue;
         }
 
@@ -383,11 +385,11 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
               matchCount: slskdResult.searchResultCount || 0,
             },
           });
-          queued++;
+          previewed++;
         } else if (resultHandling === 'slskd_queue') {
           // Add to review queue if found
           if (slskdResult.status === 'queued' || slskdResult.status === 'not_found') {
-            const reviewResult = await findOrCreateReviewItem({
+            const reviewStatus = await queueForReview({
               userId,
               artistName: artist.name,
               mbid,
@@ -400,16 +402,13 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
                 itemType: 'artist',
                 name: artist.name,
                 mbid,
-                status: reviewResult.created ? 'queued' : 'deduplicated',
+                status: reviewStatus,
                 skipReason: slskdResult.status === 'not_found' ? 'not_found_on_soulseek' : undefined,
                 sources: sourcesArray,
                 imageUrl: artistImageMap.get(artist.name),
                 matchCount: slskdResult.searchResultCount || 0,
               },
             });
-            if (reviewResult.created) {
-              queued++;
-            }
           }
         } else {
           // slskd_auto - auto-download best match
@@ -468,7 +467,7 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
 
         // If no Lidarr connection, degrade to queue mode
         if (!lidarr) {
-          const reviewResult = await findOrCreateReviewItem({
+          const reviewStatus = await queueForReview({
             userId,
             artistName: artist.name,
             mbid,
@@ -481,16 +480,13 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
               itemType: 'artist',
               name: artist.name,
               mbid,
-              status: reviewResult.created ? 'queued' : 'deduplicated',
+              status: reviewStatus,
               skipReason: 'no_lidarr_connection',
               sources: sourcesArray,
               imageUrl: artistImageMap.get(artist.name),
               matchCount: sourcesArray.length,
             },
           });
-          if (reviewResult.created) {
-            queued++;
-          }
           continue;
         }
 
@@ -596,6 +592,7 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
         added,
         skipped,
         queued,
+        previewed,
       });
     }
 
@@ -625,10 +622,10 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
             matchCount: 1,
           },
         });
-        queued++;
+        previewed++;
       } else if (resultHandling === 'queue') {
         // Add to review queue as album type
-        const reviewResult = await findOrCreateReviewItem({
+        const reviewStatus = await queueForReview({
           userId,
           artistName: album.artistName,
           mbid: album.artistMbid,  // Pass artist MBID to avoid unreliable name search on approval
@@ -652,16 +649,12 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
             albumMbid: album.albumMbid,  // Album MBID for targeted download
             releaseDate: album.releaseDate,
             releaseType: album.releaseType,
-            status: reviewResult.created ? 'queued' : 'deduplicated',
+            status: reviewStatus,
             sources: sourcesArray,
             imageUrl: artistImageMap.get(album.artistName),
             matchCount: 1,
           },
         });
-        
-        if (reviewResult.created) {
-          queued++;
-        }
       }
       // Album auto-add requires MBID lookup and is not supported here.
       
@@ -672,6 +665,7 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
         added,
         skipped,
         queued,
+        previewed,
       });
     }
 
@@ -683,6 +677,7 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
         status: 'completed',
         resultsCount: totalResults,
         addedCount: added,
+        queuedCount: queued,
         skippedCount: skipped,
         completedAt: new Date(),
       },
@@ -694,7 +689,7 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
       data: { 
         lastRun: new Date(),
         lastRunStatus: 'completed',
-        lastRunCount: added + queued,
+        lastRunCount: added + queued + previewed,
       },
     });
 
@@ -709,6 +704,7 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
       already_in_library: alreadyInLibrary,
       no_mbid_found: noMbidFound,
       queued,
+      previewed,
       added,
       albumsFound: albumsToAdd.length,
     });
@@ -730,6 +726,7 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
         status: 'failed',
         errorMessage,
         addedCount: added,
+        queuedCount: queued,
         skippedCount: skipped,
         completedAt: new Date(),
       },
@@ -741,7 +738,7 @@ async function processSubscription(job: Job<SubscriptionJobData>): Promise<void>
       data: {
         lastRun: new Date(),
         lastRunStatus: 'failed',
-        lastRunCount: added + queued,
+        lastRunCount: added + queued + previewed,
       },
     });
 
